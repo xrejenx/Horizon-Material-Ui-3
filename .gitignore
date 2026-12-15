@@ -4,3 +4,4 @@
 PYERROR/*
 target/*
 ./apply_backup/*
+gitpy/*
