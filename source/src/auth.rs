@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::sleep;
 
-const CLIENT_ID: &str = "7f1bad65-f9ca-40f3-80c7-912088977f67";
+const CLIENT_ID: &str = "f74a930e-d3ad-4aa5-89ce-d04a0b1f9539";
 const SCOPE: &str = "XboxLive.signin offline_access";
 
 #[derive(Debug, Deserialize)]
