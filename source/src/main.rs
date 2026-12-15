@@ -1,21 +1,23 @@
-//! dayz-horizon-m3 — Material 3 Expressive launcher for Horizon.
+//! DazyMC launcher entry point.
 //!
-//! Independent implementation. Contains no code from the Horizon project.
+//! Log format: `[HH:MM:SS] [LEVEL] [module] : message`
 //!
-//! Copyright (C) <year>  <Your Name>
+//! Default filter:
+//!   `warn,dayz_horizon_m3=info`  — only our launcher's INFO/WARN/ERROR,
+//!   plus any WARN/ERROR from gpui/wgpu/etc. UI/component chatter is dropped.
 //!
-//! This program is free software: you can redistribute it and/or modify
-//! it under the terms of the GNU General Public License as published by
-//! the Free Software Foundation, either version 3 of the License, or
-//! (at your option) any later version.
+//! Env tags (DAYZ_MC_LOG):
+//!   - unset / empty        : quiet (default)
+//!   - verbose | debug      : our crate at debug  ([DETAIL] lines)
+//!   - trace | all          : our crate at trace  ([BACKEND] lines)
+//!   - everything           : all crates at trace (gpui, wgpu, winit, …)
+//!   - gpui                 : gpui + gpui_kit at debug (for animation debugging)
+//!   - any EnvFilter string : passed through verbatim
 //!
-//! This program is distributed in the hope that it will be useful,
-//! but WITHOUT ANY WARRANTY; without even the implied warranty of
-//! MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-//! GNU General Public License for more details.
-//!
-//! You should have received a copy of the GNU General Public License
-//! along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//! RUST_LOG takes priority over DAYZ_MC_LOG if both are set.
+
+use anyhow::Result;
+use tracing_subscriber::prelude::*;
 
 mod app;
 mod assets;
@@ -25,17 +27,104 @@ mod deps;
 mod launcher;
 mod ui;
 
-use anyhow::Result;
+/// Structured log formatter: `[HH:MM:SS] [LEVEL] [process] : message`
+struct LauncherFormat;
+
+impl<S, N> tracing_subscriber::fmt::FormatEvent<S, N> for LauncherFormat
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    N: for<'a> tracing_subscriber::fmt::FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        ctx: &tracing_subscriber::fmt::FmtContext<'_, S, N>,
+        mut writer: tracing_subscriber::fmt::format::Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> std::fmt::Result {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let secs_of_day = now % 86_400;
+        let hh = (secs_of_day / 3600) % 24;
+        let mm = (secs_of_day / 60) % 60;
+        let ss = secs_of_day % 60;
+
+        let target = event.metadata().target();
+        let process = target.split("::").last().unwrap_or(target);
+
+        let level_tag = match *event.metadata().level() {
+            tracing::Level::ERROR => "ERROR  ",
+            tracing::Level::WARN => "WARN   ",
+            tracing::Level::INFO => "INFO   ",
+            tracing::Level::DEBUG => "DETAIL ",
+            tracing::Level::TRACE => "BACKEND",
+        };
+
+        write!(
+            writer,
+            "[{:02}:{:02}:{:02}] [{}] [{}] : ",
+            hh, mm, ss, level_tag, process
+        )?;
+
+        ctx.field_format().format_fields(writer.by_ref(), event)?;
+        writeln!(writer)
+    }
+}
+
+fn resolve_filter() -> String {
+    let default_filter = "warn,dayz_horizon_m3=info";
+
+    let from_tag = match std::env::var("DAYZ_MC_LOG").as_deref() {
+        Ok("verbose") | Ok("debug") | Ok("DETAIL") => {
+            Some("warn,dayz_horizon_m3=debug".to_string())
+        }
+        Ok("trace") | Ok("all") | Ok("BACKEND") => {
+            Some("warn,dayz_horizon_m3=trace".to_string())
+        }
+        Ok("everything") => Some("trace".to_string()),
+        Ok("gpui") => Some("warn,gpui=debug,gpui_kit=debug".to_string()),
+        Ok(other) if !other.is_empty() => Some(other.to_string()),
+        _ => None,
+    };
+
+    std::env::var("RUST_LOG").ok().or(from_tag).unwrap_or_else(|| default_filter.to_string())
+}
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+    let filter = resolve_filter();
+
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::EnvFilter::try_new(&filter).unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("warn,dayz_horizon_m3=info")
+            }),
+        )
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_target(false)
+                .with_level(false)
+                .event_format(LauncherFormat),
         )
         .init();
 
-    tracing::info!("Starting dayz-horizon-m3 v{}", env!("CARGO_PKG_VERSION"));
+    tracing::info!("Starting DazyMC launcher v{}", env!("CARGO_PKG_VERSION"));
+    tracing::debug!("Log filter active: {}", filter);
+
+    // Ensure the dayz-mc data folder tree exists before UI starts.
+    match data::ensure_initialized() {
+        Ok(()) => {
+            if let Ok(dir) = data::data_dir() {
+                tracing::info!("Data folder ready: {}", dir.display());
+            }
+        }
+        Err(e) => {
+            tracing::error!("Data folder init failed: {e}");
+        }
+    }
 
     app::run()
 }

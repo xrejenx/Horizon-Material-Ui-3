@@ -223,8 +223,8 @@ impl Render for ModeSelectView {
         let rust_logo_ring = rgba_hex(0xFFDAD6, 0.85);
         let rust_title = rgba_hex(0xF5DDDA, 1.0);
         let rust_body = rgba_hex(0xDCC1BD, 0.92);
-        let rust_chip_bg = rgba_hex(0x5D3F3B, 1.0);
-        let rust_chip_fg = rgba_hex(0xFFDAD6, 1.0);
+        let _rust_chip_bg = rgba_hex(0x5D3F3B, 1.0);
+        let _rust_chip_fg = rgba_hex(0xFFDAD6, 1.0);
         let rust_btn_bg = rgba_hex(0xFFB4A8, 1.0);
         let rust_btn_fg = rgba_hex(0x690005, 1.0);
 
@@ -238,8 +238,8 @@ impl Render for ModeSelectView {
         let java_logo_ring = rgba_hex(0xD9E2FF, 0.85);
         let java_title = rgba_hex(0xDEE1F9, 1.0);
         let java_body = rgba_hex(0xC2C6DC, 0.92);
-        let java_chip_bg = rgba_hex(0x2F4067, 1.0);
-        let java_chip_fg = rgba_hex(0xD9E2FF, 1.0);
+        let _java_chip_bg = rgba_hex(0x2F4067, 1.0);
+        let _java_chip_fg = rgba_hex(0xD9E2FF, 1.0);
         let java_btn_bg = rgba_hex(0xB4C5FF, 1.0);
         let java_btn_fg = rgba_hex(0x002A78, 1.0);
 
@@ -444,7 +444,8 @@ impl Render for ModeSelectView {
                                                 s.engine = Some("rust".into());
                                                 let _ = data::save_settings(&s);
                                             }
-                                            tracing::info!("Rust Engine chosen");
+                                            let _ = data::set_enginepage_selected(true);
+                                            tracing::info!("Engine selected: Rust");
                                         }),
                                     )
                                     .child(
@@ -544,7 +545,8 @@ impl Render for ModeSelectView {
                                                 s.engine = Some("java".into());
                                                 let _ = data::save_settings(&s);
                                             }
-                                            tracing::info!("Java Engine chosen");
+                                            let _ = data::set_enginepage_selected(true);
+                                            tracing::info!("Engine selected: Java");
                                         }),
                                     )
                                     .child(

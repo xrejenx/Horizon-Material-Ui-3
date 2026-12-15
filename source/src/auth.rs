@@ -135,10 +135,10 @@ pub async fn authenticate_xbl(ms_access_token: &str) -> Result<(String, String)>
     let body = serde_json::json!({
         "Properties": {
             "AuthMethod": "RPS",
-            "SiteName": "https://xboxlive.com",
+            "SiteName": "user.auth.xboxlive.com",
             "RpsTicket": format!("d={}", ms_access_token)
         },
-        "RelyingParty": "http://xboxlive.com",
+        "RelyingParty": "http://auth.xboxlive.com",
         "TokenType": "JWT"
     });
 
@@ -146,10 +146,16 @@ pub async fn authenticate_xbl(ms_access_token: &str) -> Result<(String, String)>
         .post("https://user.auth.xboxlive.com/user/authenticate")
         .json(&body)
         .send()
-        .await?
-        .error_for_status()?
-        .json::<XblResponse>()
         .await?;
+
+    if !res.status().is_success() {
+        let status = res.status();
+        let body_text = res.text().await.unwrap_or_default();
+        tracing::error!("XBL HTTP {} body: {}", status, body_text);
+        bail!("XBL HTTP {} body: {}", status, body_text);
+    }
+
+    let res = res.json::<XblResponse>().await?;
         
     let uhs = res.display_claims.xui.first().context("No UHS found")?.uhs.clone();
     Ok((res.token, uhs))

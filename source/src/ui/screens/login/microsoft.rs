@@ -11,6 +11,7 @@ use std::thread;
 
 use super::{LoginScreen, LoginView};
 use crate::auth;
+use crate::data;
 
 pub struct MicrosoftLogin {
     parent: WeakEntity<LoginView>,
@@ -72,8 +73,16 @@ impl MicrosoftLogin {
         thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
             rt.block_on(async {
+                tracing::info!("Requesting Microsoft OAuth device code");
                 match auth::request_device_code().await {
                     Ok(res) => {
+                        tracing::info!(
+                            "Device code received: user_code={} verification_uri={} expires_in={}s interval={}s",
+                            res.user_code,
+                            res.verification_uri,
+                            res.expires_in,
+                            res.interval
+                        );
                         tx.send((
                             my_gen,
                             format!("CODE:{}:{}", res.user_code, res.verification_uri),
@@ -83,22 +92,52 @@ impl MicrosoftLogin {
                         let interval = res.interval;
                         let expires_in = res.expires_in;
 
+                        tracing::info!("Waiting for user to authorize code {}...", res.user_code);
                         match auth::poll_for_token(&d_code, interval, expires_in).await {
                             Ok(ms_token) => {
+                                tracing::info!(
+                                    "Microsoft token received: access_token_len={} refresh_token_present={} expires_in={}s",
+                                    ms_token.access_token.len(),
+                                    ms_token.refresh_token.is_some(),
+                                    ms_token.expires_in
+                                );
                                 tx.send((my_gen, "STATUS:Authenticating with Xbox...".into()))
                                     .ok();
+                                tracing::info!("Authenticating with Xbox Live");
                                 if let Ok((xbl_token, uhs)) =
                                     auth::authenticate_xbl(&ms_token.access_token).await
                                 {
+                                    tracing::info!(
+                                        "Xbox Live token received: token_len={} uhs={}",
+                                        xbl_token.len(),
+                                        uhs
+                                    );
+                                    tracing::info!("Requesting XSTS token");
                                     if let Ok(xsts_token) =
                                         auth::authenticate_xsts(&xbl_token).await
                                     {
+                                        tracing::info!(
+                                            "XSTS token received: token_len={}",
+                                            xsts_token.len()
+                                        );
+                                        tracing::info!("Authenticating with Minecraft services");
                                         if let Ok(mc_token) =
                                             auth::authenticate_minecraft(&uhs, &xsts_token).await
                                         {
+                                            tracing::info!(
+                                                "Minecraft access token received: token_len={}",
+                                                mc_token.len()
+                                            );
+                                            tracing::info!("Fetching Minecraft profile");
                                             if let Ok(profile) =
                                                 auth::get_minecraft_profile(&mc_token).await
                                             {
+                                                tracing::info!("Profile received: {}", profile.name);
+                                                tracing::debug!(
+                                                    "Profile detail: username={} uuid={}",
+                                                    profile.name,
+                                                    profile.id
+                                                );
                                                 let session = auth::AuthSession {
                                                     mc_access_token: mc_token,
                                                     ms_refresh_token: ms_token
@@ -111,6 +150,7 @@ impl MicrosoftLogin {
                                                         + ms_token.expires_in as i64,
                                                 };
                                                 if let Err(e) = auth::save_session(&session) {
+                                                    tracing::error!("Session save failed: {e}");
                                                     tx.send((
                                                         my_gen,
                                                         format!(
@@ -119,6 +159,18 @@ impl MicrosoftLogin {
                                                     ))
                                                     .ok();
                                                 } else {
+                                                    let _ = data::save_microsoft_session(
+                                                        &profile.name,
+                                                        &session.mc_access_token,
+                                                        &session.ms_refresh_token,
+                                                        &profile.id,
+                                                    );
+                                                    let _ = data::set_loginscreen_skipped(true);
+                                                    tracing::info!(
+                                                        "Signed in as {} ({}), saved to dayz-mc/Users/",
+                                                        profile.name,
+                                                        profile.id
+                                                    );
                                                     tx.send((
                                                         my_gen,
                                                         format!(
@@ -133,6 +185,9 @@ impl MicrosoftLogin {
                                         }
                                     }
                                 }
+                                tracing::error!(
+                                    "Authentication chain failed during Xbox/XSTS/Minecraft stage"
+                                );
                                 tx.send((
                                     my_gen,
                                     "STATUS:Failed to authenticate with Xbox/Minecraft.".into(),
@@ -140,11 +195,13 @@ impl MicrosoftLogin {
                                 .ok();
                             }
                             Err(e) => {
+                                tracing::error!("Microsoft token polling failed: {e}");
                                 tx.send((my_gen, format!("STATUS:Auth failed: {e}"))).ok();
                             }
                         }
                     }
                     Err(e) => {
+                        tracing::error!("Device code request failed: {e}");
                         tx.send((my_gen, format!("STATUS:Failed to request code: {e}")))
                             .ok();
                     }
