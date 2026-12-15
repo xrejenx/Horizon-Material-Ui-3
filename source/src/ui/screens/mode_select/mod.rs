@@ -1,51 +1,122 @@
-//! "Select Mode" screen: split-screen Rust (Red) vs Java (Blue)
-//! with Material 3 Expressive spring entrance, hover elevation/scale,
-//! center gradient blend, and dynamic cursor spotlight.
+//! "Select Mode" — authentic M3 Expressive split-screen engine selector.
+//!
+//! Hero shapes morph Cookie12Sided -> Heart via ShapeFrame::morph on a
+//! spatial spring. Logos sit centered on bright M3 primary circles inside
+//! a relative/absolute stack (not flex row). Tonal M3 dark-red/dark-blue.
 
 use gpui_kit::base::{spring, Spring};
 use gpui_kit::*;
-use gpui_kit_material::prelude::*;
+use gpui_kit_material::shapes::{ShapeFrame, ShapeKind};
 use std::time::Duration;
 
 use crate::assets::{engine_icon, Engine};
+use crate::data;
 use crate::ui::root::RootView;
 
-/// Pack 0xRRGGBBAA into gpui's `rgba(hex)` helper.
-fn c(hex: u32, alpha: f32) -> Rgba {
+fn rgba_hex(hex: u32, alpha: f32) -> Rgba {
     let a = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
     rgba((hex << 8) | a)
+}
+
+fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    Rgba {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+/// Paint a static M3E shape at (x, y) with rotation and RGBA ink.
+fn floating_shape(
+    kind: ShapeKind,
+    x: f32,
+    y: f32,
+    size: f32,
+    rotation: f32,
+    ink: Rgba,
+) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(px(x - size / 2.0))
+        .top(px(y - size / 2.0))
+        .w(px(size))
+        .h(px(size))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let side = f32::from(bounds.size.width.min(bounds.size.height));
+                    let center = bounds.center();
+                    let frame = ShapeFrame {
+                        rotation_degrees: rotation,
+                        ..ShapeFrame::still(kind)
+                    };
+                    if let Some(path) = frame.path(center, side) {
+                        window.paint_path(path, ink);
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
+/// Paint a morphing M3E shape filling its parent box (centered via parent).
+fn morph_shape(
+    from: ShapeKind,
+    to: ShapeKind,
+    progress: f32,
+    size: f32,
+    rotation: f32,
+    ink: Rgba,
+) -> impl IntoElement {
+    let t = progress.clamp(0.0, 1.0);
+    div()
+        .w(px(size))
+        .h(px(size))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let side = f32::from(bounds.size.width.min(bounds.size.height));
+                    let center = bounds.center();
+                    let frame = ShapeFrame {
+                        rotation_degrees: rotation,
+                        ..ShapeFrame::morph(from, to, t)
+                    };
+                    if let Some(path) = frame.path(center, side) {
+                        window.paint_path(path, ink);
+                    }
+                },
+            )
+            .size_full(),
+        )
 }
 
 pub struct ModeSelectView {
     _parent: WeakEntity<RootView>,
     entrance_id: &'static str,
     entrance_primed: bool,
-    spot_x_id: &'static str,
-    spot_y_id: &'static str,
     cursor_x: f32,
     cursor_y: f32,
-    spot_initialized: bool,
-    mouse_idle_secs: f32,
     has_mouse_moved: bool,
+    mouse_idle_secs: f32,
 }
 
 impl ModeSelectView {
     pub fn new(_parent: WeakEntity<RootView>, _cx: &mut Context<Self>) -> Self {
         let uid = uuid::Uuid::new_v4();
-        let leak = |suffix: &str| -> &'static str {
-            Box::leak(format!("mode-select-{}-{}", suffix, uid).into_boxed_str())
-        };
+        let entrance_id: &'static str =
+            Box::leak(format!("mode-select-entrance-{}", uid).into_boxed_str());
         Self {
             _parent,
-            entrance_id: leak("entrance"),
+            entrance_id,
             entrance_primed: false,
-            spot_x_id: leak("spot-x"),
-            spot_y_id: leak("spot-y"),
-            cursor_x: 600.0,
+            cursor_x: 0.0,
             cursor_y: 0.0,
-            spot_initialized: false,
-            mouse_idle_secs: 10.0,
             has_mouse_moved: false,
+            mouse_idle_secs: 10.0,
         }
     }
 }
@@ -56,6 +127,7 @@ impl Render for ModeSelectView {
         let vp_w: f32 = vp.width.into();
         let vp_h: f32 = vp.height.into();
 
+        // Entrance spatial spring with overshoot.
         let spatial = Spring::new(Duration::from_millis(520)).with_damping(0.55);
         let p_raw = if !self.entrance_primed {
             let _ = spring(self.entrance_id, 0.0, spatial, window, cx);
@@ -65,81 +137,123 @@ impl Render for ModeSelectView {
             spring(self.entrance_id, 1.0, spatial, window, cx)
         };
         let p = p_raw.clamp(0.0, 1.0);
+        let slide_in = 34.0 * (1.0 - p_raw);
 
+        // Hover derived from cursor x.
         if self.has_mouse_moved {
             self.mouse_idle_secs += 0.016;
-            if self.mouse_idle_secs < 4.5 {
-                cx.notify();
-            }
         }
-        let idle = !self.has_mouse_moved || self.mouse_idle_secs > 3.0;
-        let target_spot_x = if idle { vp_w * 0.5 } else { self.cursor_x };
-        let target_spot_y = if idle { 0.0 } else { self.cursor_y };
+        let active = self.has_mouse_moved && self.mouse_idle_secs < 3.0;
+        let rust_hovered = active && self.cursor_x < vp_w * 0.5;
+        let java_hovered = active && self.cursor_x >= vp_w * 0.5;
 
-        let spot_policy = Spring::new(Duration::from_millis(320)).with_damping(0.82);
-        let spot_x = if !self.spot_initialized {
-            let _ = spring(self.spot_x_id, target_spot_x, spot_policy, window, cx);
-            target_spot_x
-        } else {
-            spring(self.spot_x_id, target_spot_x, spot_policy, window, cx)
-        };
-        let spot_y = if !self.spot_initialized {
-            let _ = spring(self.spot_y_id, target_spot_y, spot_policy, window, cx);
-            self.spot_initialized = true;
-            target_spot_y
-        } else {
-            spring(self.spot_y_id, target_spot_y, spot_policy, window, cx)
-        };
-
-        let rust_cx = vp_w * 0.25;
-        let java_cx = vp_w * 0.75;
-        let cy = vp_h * 0.5;
-        let d_rust = ((spot_x - rust_cx).powi(2) + (spot_y - cy).powi(2)).sqrt();
-        let d_java = ((spot_x - java_cx).powi(2) + (spot_y - cy).powi(2)).sqrt();
-        let illum_rust = (1.0 - d_rust / (vp_w * 0.75).max(1.0)).clamp(0.0, 1.0);
-        let illum_java = (1.0 - d_java / (vp_w * 0.75).max(1.0)).clamp(0.0, 1.0);
-
-        // linear_gradient(angle, from: impl Into<LinearColorStop>, to: impl Into<LinearColorStop>)
-        // LinearColorStop is (position: f32, color: Rgba) via tuple conversion.
-        let left_grad = linear_gradient(
-            155.0,
-            linear_color_stop(c(0xF05A46, 1.0), 0.0),
-            linear_color_stop(c(0x781914, 1.0), 1.0),
+        let hover_policy = Spring::new(Duration::from_millis(300)).with_damping(0.6);
+        let rust_lift = spring(
+            "m3-mode-rust-lift",
+            if rust_hovered { 1.0 } else { 0.0 },
+            hover_policy,
+            window,
+            cx,
         );
-        let right_grad = linear_gradient(
-            155.0,
-            linear_color_stop(c(0x3C78EB, 1.0), 0.0),
-            linear_color_stop(c(0x142878, 1.0), 1.0),
-        );
-        let center_blend = linear_gradient(
-            90.0,
-            linear_color_stop(c(0x8C2823, 0.0), 0.0),
-            linear_color_stop(c(0x1E3C96, 0.0), 1.0),
+        let java_lift = spring(
+            "m3-mode-java-lift",
+            if java_hovered { 1.0 } else { 0.0 },
+            hover_policy,
+            window,
+            cx,
         );
 
-        let spotlight_layers: Vec<Div> = (0..12)
-            .map(|i| {
-                let frac = i as f32 / 11.0;
-                let radius = 90.0 + frac * 430.0;
-                let alpha = (1.0 - frac).powf(2.2) * 0.085 * p.max(0.4);
-                div()
-                    .absolute()
-                    .left(px(spot_x - radius))
-                    .top(px(spot_y - radius))
-                    .w(px(radius * 2.0))
-                    .h(px(radius * 2.0))
-                    .rounded_full()
-                    .bg(c(0xFFFFFF, alpha))
-            })
-            .collect();
+        let settling = (rust_lift - if rust_hovered { 1.0 } else { 0.0 }).abs() > 0.002
+            || (java_lift - if java_hovered { 1.0 } else { 0.0 }).abs() > 0.002
+            || (p_raw - 1.0).abs() > 0.002;
+        if settling || (self.has_mouse_moved && self.mouse_idle_secs < 3.05) {
+            cx.notify();
+        }
 
-        let slide_in = 48.0 * (1.0 - p_raw);
+        // Background floating M3E shapes.
+        let mut floating: Vec<AnyElement> = Vec::new();
+        let bg_shapes: &[(ShapeKind, f32, f32, f32, f32)] = &[
+            (ShapeKind::Bun, 0.06, 0.18, 170.0, -22.0),
+            (ShapeKind::Flower, 0.14, 0.84, 200.0, 18.0),
+            (ShapeKind::Cookie4Sided, 0.26, 0.12, 110.0, 32.0),
+            (ShapeKind::Puffy, 0.38, 0.90, 150.0, -12.0),
+            (ShapeKind::Clover4Leaf, 0.04, 0.58, 130.0, 44.0),
+            (ShapeKind::SoftBurst, 0.22, 0.48, 76.0, -36.0),
+            (ShapeKind::Cookie6Sided, 0.56, 0.16, 130.0, -16.0),
+            (ShapeKind::Clover8Leaf, 0.70, 0.80, 180.0, 24.0),
+            (ShapeKind::SoftBurst, 0.84, 0.14, 130.0, -30.0),
+            (ShapeKind::Flower, 0.95, 0.60, 160.0, 14.0),
+            (ShapeKind::Ghostish, 0.76, 0.44, 92.0, -18.0),
+            (ShapeKind::Bun, 0.62, 0.92, 140.0, 22.0),
+            (ShapeKind::Diamond, 0.44, 0.66, 70.0, 22.0),
+            (ShapeKind::Sunny, 0.90, 0.90, 110.0, -34.0),
+        ];
+        for &(kind, xf, yf, size, rot) in bg_shapes {
+            let is_left = xf < 0.5;
+            let lift = if is_left { rust_lift } else { java_lift }.clamp(0.0, 1.0);
+            let other_lift = if is_left { java_lift } else { rust_lift }.clamp(0.0, 1.0);
+
+            let base = rgba_hex(0xFFFFFF, 0.05);
+            let tint = if is_left {
+                rgba_hex(0xFF8A7A, 0.12)
+            } else {
+                rgba_hex(0x7AA2FF, 0.12)
+            };
+            let mut ink = lerp_rgba(base, tint, lift * 0.9);
+            ink.a *= 1.0 - 0.4 * other_lift;
+
+            let dir = if is_left { 1.0 } else { -1.0 };
+            let x = vp_w * xf + 14.0 * lift * dir;
+            let y = vp_h * yf - 10.0 * lift;
+            let eff_size = size * (1.0 + 0.06 * lift);
+            let eff_rot = rot + 12.0 * lift * dir;
+
+            floating.push(
+                floating_shape(kind, x, y, eff_size, eff_rot, ink).into_any_element(),
+            );
+        }
+
+        // Rust palette (M3 dark red tonal).
+        let rust_card_base = rgba_hex(0x241311, 1.0);
+        let rust_card_hover = rgba_hex(0x2F1916, 1.0);
+        let rust_card_bg = lerp_rgba(rust_card_base, rust_card_hover, rust_lift.clamp(0.0, 1.0));
+
+        let rust_hero_ink = rgba_hex(0x7A261E, 1.0); // primary_container deep red
+        let rust_logo_bg = rgba_hex(0xFFB4A8, 1.0); // primary light pastel red
+        let rust_logo_ring = rgba_hex(0xFFDAD6, 0.85);
+        let rust_title = rgba_hex(0xF5DDDA, 1.0);
+        let rust_body = rgba_hex(0xDCC1BD, 0.92);
+        let rust_chip_bg = rgba_hex(0x5D3F3B, 1.0);
+        let rust_chip_fg = rgba_hex(0xFFDAD6, 1.0);
+        let rust_btn_bg = rgba_hex(0xFFB4A8, 1.0);
+        let rust_btn_fg = rgba_hex(0x690005, 1.0);
+
+        // Java palette (M3 dark blue tonal).
+        let java_card_base = rgba_hex(0x14192A, 1.0);
+        let java_card_hover = rgba_hex(0x1C2238, 1.0);
+        let java_card_bg = lerp_rgba(java_card_base, java_card_hover, java_lift.clamp(0.0, 1.0));
+
+        let java_hero_ink = rgba_hex(0x28418F, 1.0); // primary_container deep blue
+        let java_logo_bg = rgba_hex(0xB4C5FF, 1.0); // primary light pastel blue
+        let java_logo_ring = rgba_hex(0xD9E2FF, 0.85);
+        let java_title = rgba_hex(0xDEE1F9, 1.0);
+        let java_body = rgba_hex(0xC2C6DC, 0.92);
+        let java_chip_bg = rgba_hex(0x2F4067, 1.0);
+        let java_chip_fg = rgba_hex(0xD9E2FF, 1.0);
+        let java_btn_bg = rgba_hex(0xB4C5FF, 1.0);
+        let java_btn_fg = rgba_hex(0x002A78, 1.0);
+
+        // Hero morph sizes/rotations.
+        let rust_hero_size = 190.0 + 16.0 * rust_lift;
+        let java_hero_size = 190.0 + 16.0 * java_lift;
+        let rust_hero_rot = -8.0 + 16.0 * rust_lift;
+        let java_hero_rot = 8.0 - 16.0 * java_lift;
 
         div()
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(c(0x0A0A0C, 1.0))
+            .bg(rgba_hex(0x09090C, 1.0))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
                 let x: f32 = ev.position.x.into();
                 let y: f32 = ev.position.y.into();
@@ -149,178 +263,295 @@ impl Render for ModeSelectView {
                 this.mouse_idle_secs = 0.0;
                 cx.notify();
             }))
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_row()
-                    .child(div().flex_1().h_full().bg(left_grad))
-                    .child(div().flex_1().h_full().bg(right_grad)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(0.0))
-                    .bottom(px(0.0))
-                    .left(relative(0.5))
-                    .ml(px(-120.0))
-                    .w(px(240.0))
-                    .bg(center_blend),
-            )
-            .child(div().absolute().inset_0().children(spotlight_layers))
+            // 0. Full-screen tint washes that follow the hovered side
             .child(
                 div()
                     .absolute()
                     .inset_0()
+                    .bg(rgba_hex(
+                        0x3A0E0A,
+                        (0.42 * rust_lift.clamp(0.0, 1.0)).max(0.0),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba_hex(
+                        0x0A1A4A,
+                        (0.42 * java_lift.clamp(0.0, 1.0)).max(0.0),
+                    )),
+            )
+            // 1. Floating background M3E shapes
+            .child(div().absolute().inset_0().children(floating))
+            // 2. Top bar
+            .child(
+                div()
+                    .absolute()
+                    .top(px(22.0))
+                    .left(px(26.0))
+                    .right(px(26.0))
                     .flex()
                     .flex_row()
-                    // LEFT: Rust
+                    .items_center()
+                    .justify_between()
                     .child(
                         div()
-                            .flex_1()
-                            .h_full()
                             .flex()
-                            .flex_col()
+                            .flex_row()
                             .items_center()
-                            .justify_center()
+                            .gap(px(12.0))
+                            .child(floating_shape(
+                                ShapeKind::Sunny,
+                                20.0,
+                                20.0,
+                                40.0,
+                                -10.0,
+                                rgba_hex(0xCAC4D0, 0.9),
+                            ))
                             .child(
                                 div()
-                                    .relative()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(18.0))
-                                    .p(px(28.0))
-                                    .w(px(420.0))
-                                    .bg(c(0x501412, 0.55 + 0.1 * illum_rust))
-                                    .rounded(px(28.0))
+                                    .px(px(18.0))
+                                    .py(px(9.0))
+                                    .rounded_full()
+                                    .bg(rgba_hex(0x1A1B20, 0.94))
                                     .border_1()
-                                    .border_color(c(0xFF9682, 0.4))
-                                    .mt(px(-slide_in))
-                                    .hover(|s| s.bg(c(0x6E1C18, 0.7)))
-                                    .child(engine_icon(Engine::Rust, 132.0))
+                                    .border_color(rgba_hex(0xFFFFFF, 0.08))
                                     .child(
                                         div()
-                                            .text_size(px(32.0))
-                                            .text_color(c(0xFAFAFA, 1.0))
-                                            .child("Rust Engine"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .text_color(c(0xF0D2CD, 0.92))
-                                            .text_center()
-                                            .child("High-performance native Rust runtime. Instant startup, low memory footprint, Vulkan/wgpu rendering."),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .px(px(12.0))
-                                                    .py(px(6.0))
-                                                    .rounded(px(12.0))
-                                                    .bg(c(0xFFB4A0, 0.22))
-                                                    .text_size(px(12.0))
-                                                    .text_color(c(0xFFE6DC, 1.0))
-                                                    .child("Native Speed"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .px(px(12.0))
-                                                    .py(px(6.0))
-                                                    .rounded(px(12.0))
-                                                    .bg(c(0xFFB4A0, 0.22))
-                                                    .text_size(px(12.0))
-                                                    .text_color(c(0xFFE6DC, 1.0))
-                                                    .child("Low RAM"),
-                                            ),
-                                    )
-                                    .child(
-                                        div().w(px(300.0)).child(
-                                            material_button("launch-rust", ButtonVariant::Filled)
-                                                .child("Launch Rust Engine")
-                                                .on_click(cx.listener(|_, _, _, _cx| {
-                                                    tracing::info!("Rust Engine selected");
-                                                })),
-                                        ),
+                                            .text_size(px(13.0))
+                                            .text_color(rgba_hex(0xE6E0E9, 1.0))
+                                            .child("DazyMC · Select Engine"),
                                     ),
                             ),
                     )
-                    // RIGHT: Java
                     .child(
                         div()
-                            .flex_1()
-                            .h_full()
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .rounded_full()
+                            .bg(rgba_hex(0x1A1B20, 0.94))
+                            .border_1()
+                            .border_color(rgba_hex(0xFFFFFF, 0.08))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgba_hex(0xCAC4D0, 0.95))
+                                    .child("Choose your runtime"),
+                            ),
+                    ),
+            )
+            // 3. Main split cards
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .pt(px(58.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(36.0))
+                    // ================= RUST CARD =================
+                    .child(
+                        div()
+                            .w(px(400.0))
+                            .h(px(520.0))
+                            .mt(px(-slide_in - 14.0 * rust_lift))
+                            .opacity(p)
+                            .rounded(px(32.0))
+                            .bg(rust_card_bg)
                             .flex()
                             .flex_col()
                             .items_center()
                             .justify_center()
+                            .gap(px(14.0))
+                            .p(px(28.0))
+                            // Hero stack: shape behind, logo circle centered on top
                             .child(
                                 div()
                                     .relative()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(18.0))
-                                    .p(px(28.0))
-                                    .w(px(420.0))
-                                    .bg(c(0x142850, 0.55 + 0.1 * illum_java))
-                                    .rounded(px(28.0))
-                                    .border_1()
-                                    .border_color(c(0x82B4FF, 0.4))
-                                    .mt(px(-slide_in))
-                                    .hover(|s| s.bg(c(0x1C376E, 0.7)))
-                                    .child(engine_icon(Engine::Java, 132.0))
+                                    .w(px(210.0))
+                                    .h(px(210.0))
+                                    // Shape layer
                                     .child(
                                         div()
-                                            .text_size(px(32.0))
-                                            .text_color(c(0xFAFAFA, 1.0))
-                                            .child("Java Engine"),
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(morph_shape(
+                                                ShapeKind::Cookie12Sided,
+                                                ShapeKind::Cookie9Sided,
+                                                rust_lift,
+                                                rust_hero_size,
+                                                rust_hero_rot,
+                                                rust_hero_ink,
+                                            )),
+                                    )
+                                    // Logo socket layer — centered absolutely (stacks!)
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                div()
+                                                    .w(px(116.0))
+                                                    .h(px(116.0))
+                                                    .rounded_full()
+                                                    .bg(rust_logo_bg)
+                                                    .border_2()
+                                                    .border_color(rust_logo_ring)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(engine_icon(Engine::Rust, 78.0)),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(27.0))
+                                    .text_color(rust_title)
+                                    .child("Rust Engine"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(rust_body)
+                                    .text_center()
+                                    .child("High-performance native Rust runtime. Instant startup, low memory footprint, Vulkan/wgpu rendering."),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(8.0))
+                                    .w(px(196.0))
+                                    .h(px(46.0))
+                                    .rounded_full()
+                                    .bg(rust_btn_bg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _, _, _cx| {
+                                            if let Ok(mut s) = data::load_settings() {
+                                                s.engine = Some("rust".into());
+                                                let _ = data::save_settings(&s);
+                                            }
+                                            tracing::info!("Rust Engine chosen");
+                                        }),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(14.0))
-                                            .text_color(c(0xCDE1F0, 0.92))
-                                            .text_center()
-                                            .child("Official Minecraft: Java Edition runtime. Full compatibility with vanilla, Fabric, Forge, and mods."),
+                                            .text_color(rust_btn_fg)
+                                            .child("Choose Rust"),
+                                    ),
+                            ),
+                    )
+                    // ================= JAVA CARD =================
+                    .child(
+                        div()
+                            .w(px(400.0))
+                            .h(px(520.0))
+                            .mt(px(-slide_in - 14.0 * java_lift))
+                            .opacity(p)
+                            .rounded(px(32.0))
+                            .bg(java_card_bg)
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(14.0))
+                            .p(px(28.0))
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(px(210.0))
+                                    .h(px(210.0))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(morph_shape(
+                                                ShapeKind::Cookie12Sided,
+                                                ShapeKind::Cookie9Sided,
+                                                java_lift,
+                                                java_hero_size,
+                                                java_hero_rot,
+                                                java_hero_ink,
+                                            )),
                                     )
                                     .child(
                                         div()
+                                            .absolute()
+                                            .inset_0()
                                             .flex()
-                                            .flex_row()
-                                            .gap(px(8.0))
+                                            .items_center()
+                                            .justify_center()
                                             .child(
                                                 div()
-                                                    .px(px(12.0))
-                                                    .py(px(6.0))
-                                                    .rounded(px(12.0))
-                                                    .bg(c(0xA0C8FF, 0.22))
-                                                    .text_size(px(12.0))
-                                                    .text_color(c(0xDCEBFF, 1.0))
-                                                    .child("Full Mod Support"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .px(px(12.0))
-                                                    .py(px(6.0))
-                                                    .rounded(px(12.0))
-                                                    .bg(c(0xA0C8FF, 0.22))
-                                                    .text_size(px(12.0))
-                                                    .text_color(c(0xDCEBFF, 1.0))
-                                                    .child("Vanilla Parity"),
+                                                    .w(px(116.0))
+                                                    .h(px(116.0))
+                                                    .rounded_full()
+                                                    .bg(java_logo_bg)
+                                                    .border_2()
+                                                    .border_color(java_logo_ring)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(engine_icon(Engine::Java, 78.0)),
                                             ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(27.0))
+                                    .text_color(java_title)
+                                    .child("Java Engine"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(java_body)
+                                    .text_center()
+                                    .child("Official Minecraft: Java Edition runtime. Full compatibility with vanilla, Fabric, Forge, and mods."),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(8.0))
+                                    .w(px(196.0))
+                                    .h(px(46.0))
+                                    .rounded_full()
+                                    .bg(java_btn_bg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _, _, _cx| {
+                                            if let Ok(mut s) = data::load_settings() {
+                                                s.engine = Some("java".into());
+                                                let _ = data::save_settings(&s);
+                                            }
+                                            tracing::info!("Java Engine chosen");
+                                        }),
                                     )
                                     .child(
-                                        div().w(px(300.0)).child(
-                                            material_button("launch-java", ButtonVariant::Filled)
-                                                .child("Launch Java Engine")
-                                                .on_click(cx.listener(|_, _, _, _cx| {
-                                                    tracing::info!("Java Engine selected");
-                                                })),
-                                        ),
+                                        div()
+                                            .text_size(px(14.0))
+                                            .text_color(java_btn_fg)
+                                            .child("Choose Java"),
                                     ),
                             ),
                     ),

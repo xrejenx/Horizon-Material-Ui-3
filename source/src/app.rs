@@ -17,7 +17,7 @@ pub fn run() -> Result<()> {
     }
 
     gpui_kit::application()
-        .with_assets(gpui_kit_material::icons::Assets::new())
+        .with_assets(crate::assets::LauncherAssets::new())
         .run(|cx| {
             gpui_kit::init(cx);
             gpui_kit_material::init(cx);

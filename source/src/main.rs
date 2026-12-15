@@ -20,6 +20,7 @@
 mod app;
 mod assets;
 mod auth;
+mod data;
 mod deps;
 mod launcher;
 mod ui;

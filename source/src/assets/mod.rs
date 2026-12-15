@@ -1,19 +1,35 @@
 //! Embedded launcher assets with resolution folders: 96, 128, 256, 512.
 //!
 //! PNG files (`rust.png`, `java.png`) placed under `src/assets/<size>/`
-//! are compiled into the binary via `rust-embed`. If a PNG has not been
-//! added yet, a stylized colored glyph is rendered as fallback.
+//! are compiled into the binary via `rust-embed` and registered with
+//! GPUI's `AssetSource` so `img("assets/<size>/<engine>.png")` resolves.
 
-use gpui_kit::prelude::*;
+use anyhow::anyhow;
 use gpui_kit::*;
+use gpui_kit_material::icons::Assets as MaterialIcons;
 use rust_embed::RustEmbed;
+use std::borrow::Cow;
 
 #[derive(RustEmbed)]
 #[folder = "src/assets/"]
 pub struct EmbeddedAssets;
 
-/// Supported asset resolution folders.
-pub const SIZES: [u32; 4] = [96, 128, 256, 512];
+impl AssetSource for EmbeddedAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path.is_empty() {
+            return Ok(None);
+        }
+        Self::get(path)
+            .map(|f| Some(f.data))
+            .ok_or_else(|| anyhow!("could not find asset at path \"{path}\""))
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        Ok(Self::iter()
+            .filter_map(|p| p.starts_with(path).then(|| p.into()))
+            .collect())
+    }
+}
 
 /// Game engine mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,22 +43,6 @@ impl Engine {
         match self {
             Engine::Rust => "rust",
             Engine::Java => "java",
-        }
-    }
-
-    /// Fallback letter for the stylized glyph when no PNG is embedded.
-    pub fn fallback_letter(self) -> &'static str {
-        match self {
-            Engine::Rust => "R",
-            Engine::Java => "J",
-        }
-    }
-
-    /// Fallback accent hue for the stylized glyph (0..1 HSL hue).
-    pub fn fallback_hue(self) -> f32 {
-        match self {
-            Engine::Rust => 0.02,
-            Engine::Java => 0.60,
         }
     }
 }
@@ -61,8 +61,7 @@ pub fn pick_size(window_width: f32, scale: f32) -> u32 {
     }
 }
 
-/// Returns an asset URI if the PNG exists inside `src/assets/<size>/`,
-/// otherwise `None` (caller should use the fallback glyph).
+/// Returns `Some("assets/<size>/<engine>.png")` if the embedded PNG exists.
 pub fn icon_uri(engine: Engine, size: u32) -> Option<String> {
     let png = format!("{}/{}.png", size, engine.file_stem());
     if EmbeddedAssets::get(&png).is_some() {
@@ -81,8 +80,14 @@ pub fn engine_icon(engine: Engine, icon_size: f32) -> AnyElement {
             .h(px(icon_size))
             .into_any_element()
     } else {
-        let hue = engine.fallback_hue();
-        let letter = engine.fallback_letter();
+        let hue = match engine {
+            Engine::Rust => 0.02,
+            Engine::Java => 0.60,
+        };
+        let letter = match engine {
+            Engine::Rust => "R",
+            Engine::Java => "J",
+        };
         div()
             .w(px(icon_size))
             .h(px(icon_size))
@@ -100,5 +105,34 @@ pub fn engine_icon(engine: Engine, icon_size: f32) -> AnyElement {
                     .child(letter),
             )
             .into_any_element()
+    }
+}
+
+/// Combined asset source: Material icons + our embedded PNGs.
+pub struct LauncherAssets {
+    inner: MaterialIcons<EmbeddedAssets>,
+}
+
+impl LauncherAssets {
+    pub fn new() -> Self {
+        Self {
+            inner: MaterialIcons::with(EmbeddedAssets),
+        }
+    }
+}
+
+impl AssetSource for LauncherAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        // Try our embedded PNGs first for `assets/...` paths.
+        if path.starts_with("assets/") {
+            if let Some(file) = EmbeddedAssets::get(path.trim_start_matches("assets/")) {
+                return Ok(Some(file.data));
+            }
+        }
+        self.inner.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        self.inner.list(path)
     }
 }

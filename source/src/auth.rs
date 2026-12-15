@@ -239,12 +239,7 @@ pub async fn get_minecraft_profile(mc_access_token: &str) -> Result<MinecraftPro
 /// Returns the platform-specific data directory for Horizon Launcher,
 /// creating it if it does not exist.
 pub fn data_dir() -> Result<std::path::PathBuf> {
-    let mut path = dirs::data_dir().context("Could not find data directory")?;
-    path.push("horizon-launcher");
-    if !path.exists() {
-        std::fs::create_dir_all(&path)?;
-    }
-    Ok(path)
+    crate::data::data_dir()
 }
 
 /// Saves the `AuthSession` to `session.json` in the data directory.
@@ -255,6 +250,7 @@ pub fn save_session(session: &AuthSession) -> Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub async fn refresh_token(refresh_token: &str) -> Result<AuthSession> {
     let client = reqwest::Client::new();
     let params = [

@@ -17,7 +17,9 @@ pub struct MicrosoftLogin {
     user_code: Option<String>,
     verification_uri: Option<String>,
     device_code: Option<String>,
+    #[allow(dead_code)]
     interval: u64,
+    #[allow(dead_code)]
     expires_in: u64,
     status_msg: String,
     is_polling: bool,

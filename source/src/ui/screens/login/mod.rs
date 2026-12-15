@@ -86,6 +86,7 @@ impl LoginView {
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub fn show_welcome(&mut self, cx: &mut Context<Self>) {
         self.navigate_to(LoginScreen::Welcome, cx);
     }
