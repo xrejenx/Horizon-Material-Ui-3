@@ -1252,6 +1252,7 @@ dependencies = [
  "gpui-kit",
  "gpui-kit-material",
  "reqwest",
+ "rust-embed",
  "serde",
  "serde_json",
  "tokio",

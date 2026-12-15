@@ -2,11 +2,10 @@ use anyhow::Result;
 use gpui_kit::*;
 use gpui_kit_material::{
     color::themes::{Contrast, ThemeId, ThemeMode},
-    icons::Assets,
     theme,
 };
 
-use crate::ui::screens::login::LoginView;
+use crate::ui::root::RootView;
 
 pub fn run() -> Result<()> {
     tracing::info!("opening login screen");
@@ -18,7 +17,7 @@ pub fn run() -> Result<()> {
     }
 
     gpui_kit::application()
-        .with_assets(Assets::new())
+        .with_assets(gpui_kit_material::icons::Assets::new())
         .run(|cx| {
             gpui_kit::init(cx);
             gpui_kit_material::init(cx);
@@ -27,9 +26,18 @@ pub fn run() -> Result<()> {
             let scheme = ThemeId::Baseline.scheme(ThemeMode::Dark, Contrast::Standard);
             theme::init_component_theme(scheme, 1.0, cx);
 
-            gpui_kit::open_window(WindowOptions::default(), cx, |_window, cx| {
-                cx.new(|cx| LoginView::new(cx))
-            })
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(1100.0), px(720.0)),
+                        cx,
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_window, cx| cx.new(|cx| RootView::new(cx)),
+            )
             .expect("failed to open window");
         });
 

@@ -15,6 +15,7 @@ pub mod offline;
 
 use self::microsoft::MicrosoftLogin;
 use self::offline::OfflineLogin;
+use crate::ui::root::RootView;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LoginScreen {
@@ -39,6 +40,7 @@ const MORPH_DURATION_MS: u64 = 500;
 const MORPH_DAMPING: f32 = 0.55;
 
 pub struct LoginView {
+    parent: WeakEntity<RootView>,
     screen: LoginScreen,
     prev_screen: LoginScreen,
     transitioning: bool,
@@ -51,8 +53,9 @@ pub struct LoginView {
 }
 
 impl LoginView {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(parent: WeakEntity<RootView>, _cx: &mut Context<Self>) -> Self {
         Self {
+            parent,
             screen: LoginScreen::Welcome,
             prev_screen: LoginScreen::Welcome,
             transitioning: false,
@@ -304,7 +307,11 @@ fn render_welcome(cx: &mut Context<LoginView>) -> impl IntoElement {
                     div().w_full().child(
                         material_button("btn-not-now", ButtonVariant::Text)
                             .child("Not now")
-                            .on_click(cx.listener(|_, _, _, _cx| {})),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(parent) = this.parent.upgrade() {
+                                    parent.update(cx, |root, cx| root.open_mode_select(cx));
+                                }
+                            })),
                     ),
                 ),
         )
