@@ -1,0 +1,311 @@
+//! Login flow with Material 3 Expressive spring-driven morphing.
+//!
+//! The card frame morphs height, corner radius, and scale on spatial
+//! springs while content cross-fades on an effects spring.
+
+use gpui_kit::*;
+use gpui_kit::base::{spring, Spring};
+use gpui_kit_material::prelude::*;
+use std::time::Duration;
+
+pub mod microsoft;
+pub mod offline;
+
+use self::microsoft::MicrosoftLogin;
+use self::offline::OfflineLogin;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LoginScreen {
+    Welcome,
+    Microsoft,
+    Offline,
+}
+
+fn screen_height(s: LoginScreen) -> f32 {
+    match s {
+        LoginScreen::Welcome => 460.0,
+        LoginScreen::Microsoft => 640.0,
+        LoginScreen::Offline => 420.0,
+    }
+}
+
+pub struct LoginView {
+    screen: LoginScreen,
+    prev_screen: LoginScreen,
+    transitioning: bool,
+    transition_timer: f32,
+    transition_gen: u64,
+    progress_started: bool,
+    microsoft: Option<Entity<MicrosoftLogin>>,
+    offline: Option<Entity<OfflineLogin>>,
+}
+
+impl LoginView {
+    pub fn new(_cx: &mut Context<Self>) -> Self {
+        Self {
+            screen: LoginScreen::Welcome,
+            prev_screen: LoginScreen::Welcome,
+            transitioning: false,
+            transition_timer: 0.0,
+            transition_gen: 0,
+            progress_started: false,
+            microsoft: None,
+            offline: None,
+        }
+    }
+
+    pub fn navigate_to(&mut self, target: LoginScreen, cx: &mut Context<Self>) {
+        if self.transitioning || target == self.screen {
+            return;
+        }
+        self.prev_screen = self.screen;
+        self.screen = target;
+        self.transitioning = true;
+        self.transition_timer = 0.55; // covers 500ms spring + settle
+        self.transition_gen = self.transition_gen.wrapping_add(1);
+        self.progress_started = false;
+        cx.notify();
+    }
+
+    pub fn show_welcome(&mut self, cx: &mut Context<Self>) {
+        self.navigate_to(LoginScreen::Welcome, cx);
+    }
+
+    fn ensure_microsoft(&mut self, cx: &mut Context<Self>) -> Entity<MicrosoftLogin> {
+        if self.microsoft.is_none() {
+            let parent = cx.entity().downgrade();
+            self.microsoft = Some(cx.new(|_| MicrosoftLogin::new(parent)));
+        }
+        self.microsoft.clone().unwrap()
+    }
+
+    fn ensure_offline(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<OfflineLogin> {
+        if self.offline.is_none() {
+            let parent = cx.entity().downgrade();
+            self.offline = Some(cx.new(|cx| OfflineLogin::new(parent, window, cx)));
+        }
+        self.offline.clone().unwrap()
+    }
+
+    fn render_screen_content(
+        &mut self,
+        screen: LoginScreen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match screen {
+            LoginScreen::Welcome => render_welcome(cx).into_any_element(),
+            LoginScreen::Microsoft => self.ensure_microsoft(cx).into_any_element(),
+            LoginScreen::Offline => self.ensure_offline(window, cx).into_any_element(),
+        }
+    }
+}
+
+fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    Rgba {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+impl Render for LoginView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.transitioning {
+            self.transition_timer -= 0.016;
+            if self.transition_timer <= 0.0 {
+                self.transitioning = false;
+                match self.prev_screen {
+                    LoginScreen::Microsoft => {
+                        if self.screen != LoginScreen::Microsoft {
+                            self.microsoft = None;
+                        }
+                    }
+                    LoginScreen::Offline => {
+                        if self.screen != LoginScreen::Offline {
+                            self.offline = None;
+                        }
+                    }
+                    LoginScreen::Welcome => {}
+                }
+            }
+            cx.notify();
+        }
+
+        // Spatial springs — height, corner radius, scale.
+        let spatial_policy = Spring::new(Duration::from_millis(500)).with_damping(0.8);
+
+        let target_height = screen_height(self.screen);
+        let height_val = spring(
+            "login-card-height",
+            target_height,
+            spatial_policy,
+            window,
+            cx,
+        );
+
+        let target_radius = if self.transitioning { 32.0 } else { 24.0 };
+        let radius_val = spring(
+            "login-card-radius",
+            target_radius,
+            spatial_policy,
+            window,
+            cx,
+        );
+
+        let target_scale = if self.transitioning { 0.96 } else { 1.0 };
+        let scale_val = spring(
+            "login-card-scale",
+            target_scale,
+            spatial_policy,
+            window,
+            cx,
+        );
+
+        // Effects spring for cross-fade. Uses a stable static id per role so
+        // the spring value animates continuously across renders.
+        let progress_target = if self.transitioning {
+            if !self.progress_started {
+                self.progress_started = true;
+                0.0
+            } else {
+                1.0
+            }
+        } else {
+            0.0
+        };
+        let effects_policy = Spring::new(Duration::from_millis(300)).with_damping(1.0);
+        let progress_val = spring(
+            "login-progress",
+            progress_target,
+            effects_policy,
+            window,
+            cx,
+        );
+
+        let p = progress_val.clamp(0.0, 1.0);
+        let p_raw = progress_val;
+
+        let base_bg = color(ColorRole::SURFACE_CONTAINER_HIGH);
+        let morph_bg = color(ColorRole::SURFACE_CONTAINER_HIGHEST);
+        let card_bg = lerp_rgba(base_bg, morph_bg, p);
+
+        let card_w = 560.0 * scale_val;
+        let card_h = height_val * scale_val;
+
+        let mut card = div()
+            .w(px(card_w))
+            .h(px(card_h))
+            .relative()
+            .overflow_hidden()
+            .rounded(px(radius_val))
+            .bg(card_bg);
+
+        if self.transitioning {
+            let old_content = self.render_screen_content(self.prev_screen, window, cx);
+            let new_content = self.render_screen_content(self.screen, window, cx);
+
+            let old_slide = -20.0 * p_raw;
+            let new_slide = 20.0 * (1.0 - p_raw);
+
+            card = card
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .p(px(32.0))
+                        .opacity((1.0 - p).max(0.0))
+                        .mt(px(old_slide))
+                        .child(old_content),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .p(px(32.0))
+                        .opacity(p)
+                        .mt(px(new_slide))
+                        .child(new_content),
+                );
+        } else {
+            let current = self.render_screen_content(self.screen, window, cx);
+            card = card.child(div().absolute().inset_0().p(px(32.0)).child(current));
+        }
+
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(color(ColorRole::SURFACE))
+            .child(card)
+    }
+}
+
+fn render_welcome(cx: &mut Context<LoginView>) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(
+            div()
+                .text_size(px(14.0))
+                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .child("Account"),
+        )
+        .child(
+            div()
+                .text_size(px(32.0))
+                .text_color(color(ColorRole::ON_SURFACE))
+                .child("Sign in to play"),
+        )
+        .child(
+            div()
+                .text_size(px(14.0))
+                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .child("Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers."),
+        )
+        .child(
+            div()
+                .text_size(px(14.0))
+                .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                .child("No Minecraft install needed: Horizon downloads it from Mojang for your account."),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .mt(px(16.0))
+                .child(
+                    div().w_full().child(
+                        material_button("btn-ms", ButtonVariant::Filled)
+                            .child("Sign in with Microsoft")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.navigate_to(LoginScreen::Microsoft, cx);
+                            })),
+                    ),
+                )
+                .child(
+                    div().w_full().child(
+                        material_button("btn-offline", ButtonVariant::Outlined)
+                            .child("Sign in with Offline Account")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.navigate_to(LoginScreen::Offline, cx);
+                            })),
+                    ),
+                )
+                .child(
+                    div().w_full().child(
+                        material_button("btn-not-now", ButtonVariant::Text)
+                            .child("Not now")
+                            .on_click(cx.listener(|_, _, _, _cx| {})),
+                    ),
+                ),
+        )
+}
